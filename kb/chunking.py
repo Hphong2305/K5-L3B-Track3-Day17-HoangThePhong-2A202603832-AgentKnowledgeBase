@@ -32,21 +32,93 @@ def fixed_chunks(page: dict, size: int = 1200, overlap: int = 200) -> list[dict]
     return out
 
 
-def heading_chunks(page: dict, max_chars: int = 2000) -> list[dict]:
-    """One chunk per section, text prefixed with its breadcrumb.
+def _split_body(body: str, max_chars: int) -> list[str]:
+    """Split a section body on blank lines into pieces up to ~max_chars."""
+    paragraphs = [p.strip() for p in re.split(r"\n\s*\n", body.strip()) if p.strip()]
+    if not paragraphs:
+        return []
 
-    Rules:
-      * A heading line (`## Foo`) starts a new section. Lines inside ``` code fences are
-        never headings (code comments often start with '#').
-      * The breadcrumb is the page title followed by the *current* H2/H3/... path, e.g.
-        "Combos > Arrangements > Lens". The H1 is the page title, do not repeat it.
-      * Skip sections whose body (without the breadcrumb) is empty.
-      * If a section is longer than `max_chars`, split it on blank lines into pieces of at
-        most ~max_chars, each piece keeping the same breadcrumb.
-      * Chunk text = breadcrumb + "\\n\\n" + body. Use _chunk() to build the dict.
-    """
-    # Part 2 — TODO: walk the lines, track the heading path, flush a chunk per section
-    raise NotImplementedError("TODO(Part 2): walk the lines, track the heading path, flush a chunk per section")
+    pieces: list[str] = []
+    current = ""
+
+    for para in paragraphs:
+        if len(para) > max_chars:
+            if current:
+                pieces.append(current)
+                current = ""
+            for start in range(0, len(para), max_chars):
+                pieces.append(para[start : start + max_chars].strip())
+            continue
+
+        candidate = f"{current}\n\n{para}" if current else para
+        if len(candidate) <= max_chars:
+            current = candidate
+        else:
+            if current:
+                pieces.append(current)
+            current = para
+
+    if current:
+        pieces.append(current)
+
+    return pieces
+
+
+def heading_chunks(page: dict, max_chars: int = 2000) -> list[dict]:
+    """One chunk per section, text prefixed with its breadcrumb."""
+    title = page["title"].strip()
+    lines = page["markdown"].splitlines()
+
+    in_fence = False
+    heading_stack: list[tuple[int, str]] = []  # (level, heading_text) for H2..H6
+    body_lines: list[str] = []
+    out: list[dict] = []
+    chunk_idx = 0
+
+    def current_breadcrumb() -> str:
+        parts = [title] + [h for _, h in heading_stack]
+        return " > ".join(p for p in parts if p)
+
+    def flush_section() -> None:
+        nonlocal chunk_idx
+        raw_body = "\n".join(body_lines).strip()
+        if not raw_body:
+            return
+        breadcrumb = current_breadcrumb()
+        for piece in _split_body(raw_body, max_chars):
+            text = f"{breadcrumb}\n\n{piece}"
+            out.append(_chunk(page, chunk_idx, breadcrumb, text))
+            chunk_idx += 1
+
+    for line in lines:
+        if _FENCE.match(line.lstrip()):
+            in_fence = not in_fence
+            body_lines.append(line)
+            continue
+
+        if not in_fence:
+            match = _HEADING.match(line)
+            if match:
+                flush_section()
+                body_lines = []
+
+                level = len(match.group(1))
+                heading_text = match.group(2).strip()
+
+                if level == 1:
+                    # H1 is the page title; do not repeat it, reset deeper headings
+                    heading_stack = []
+                else:
+                    # Pop headings at same or deeper level so stack stays on current path
+                    while heading_stack and heading_stack[-1][0] >= level:
+                        heading_stack.pop()
+                    heading_stack.append((level, heading_text))
+                continue
+
+        body_lines.append(line)
+
+    flush_section()
+    return out
 
 
 def _chunk(page: dict, i: int, breadcrumb: str, text: str) -> dict:

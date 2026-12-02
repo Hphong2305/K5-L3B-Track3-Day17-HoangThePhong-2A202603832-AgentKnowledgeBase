@@ -43,8 +43,11 @@ def load_questions() -> list[dict]:
 def page_recall(pages: list[str], gold: list[str]) -> float | None:
     """Fraction of gold pages that appear in `pages`. None when there are no gold pages
     (unanswerable questions), so they do not distort the average."""
-    # Part 7 — TODO: recall over gold pages, None for empty gold
-    raise NotImplementedError("TODO(Part 7): recall over gold pages, None for empty gold")
+    if not gold:
+        return None
+    gold_set = set(gold)
+    page_set = set(pages or [])
+    return len(gold_set & page_set) / len(gold_set)
 
 
 JUDGE_SYSTEM = """You grade answers about a software SDK against a reference answer.
@@ -64,8 +67,35 @@ def judge(q: dict, answer: str) -> dict:
     """LLM-as-judge on the strong tier. Returns {"score": float in {0, 0.5, 1}, "reason": str}.
     Shortcut without an LLM call: for an unanswerable question, an answer containing ABSTAIN
     scores 1. Clamp anything unexpected to the nearest allowed value."""
-    # Part 7 — TODO: abstention shortcut, prompt, parse, clamp
-    raise NotImplementedError("TODO(Part 7): abstention shortcut, prompt, parse, clamp")
+    ans_text = answer or ""
+    if q.get("type") == "unanswerable" and ABSTAIN in ans_text.lower():
+        return {"score": 1.0, "reason": "abstained"}
+
+    expected = q.get("expected", "")
+    if isinstance(expected, list):
+        ref_str = "\n".join(f"- {item}" for item in expected)
+    else:
+        ref_str = str(expected)
+
+    prompt = (
+        f"Question: {q.get('question', '')}\n\n"
+        f"Reference answer:\n{ref_str}\n\n"
+        f"Candidate answer:\n{ans_text}"
+    )
+
+    raw = llm.chat(prompt, system=JUDGE_SYSTEM, tier="strong", max_tokens=200)
+    parsed = llm.parse_json(raw, default={})
+    if not isinstance(parsed, dict):
+        parsed = {}
+
+    try:
+        raw_score = float(parsed.get("score"))
+    except (TypeError, ValueError):
+        raw_score = 0.0
+
+    score = float(min((0.0, 0.5, 1.0), key=lambda a: abs(a - raw_score)))
+    reason = str(parsed.get("reason") or "")
+    return {"score": score, "reason": reason}
 
 
 # --------------------------------------------------------------------------- run
